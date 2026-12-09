@@ -109,6 +109,11 @@ def solve_ints(a):
                 ans[i] = dist[t] if stamp[t] == cur else -1
         return ans
 
+    INF = 1 << 62
+    radj = None
+    df = [INF] * n
+    db = [INF] * n
+    few_sources = len(groups) <= 8
     for s, lst in groups.items():
         cur += 1
         dts = []
@@ -116,6 +121,78 @@ def solve_ints(a):
             if not tflag[t]:
                 tflag[t] = 1
                 dts.append(t)
+        if few_sources and n >= 2000 and len(dts) <= 6:
+            if radj is None:
+                radj = [[] for _ in range(n)]
+                for u, v, w in zip(us, vs, ws):
+                    if u != v:
+                        radj[v].append((w << 15) | u)
+            pair_ans = {}
+            for t in dts:
+                tf = [s]
+                tb = [t]
+                df[s] = 0
+                db[t] = 0
+                hf = [s]
+                hb = [t]
+                mu = INF
+                while hf and hb:
+                    topf = hf[0] >> 15
+                    topb = hb[0] >> 15
+                    if topf + topb >= mu:
+                        break
+                    if topf <= topb:
+                        key = pop(hf)
+                        d = key >> 15
+                        v = key & MASK
+                        if d != df[v]:
+                            continue
+                        dvb = db[v]
+                        if dvb != INF and d + dvb < mu:
+                            mu = d + dvb
+                        for e in adj[v]:
+                            nd = d + (e >> 15)
+                            to = e & MASK
+                            dto = df[to]
+                            if nd < dto:
+                                if dto == INF:
+                                    tf.append(to)
+                                df[to] = nd
+                                push(hf, (nd << 15) | to)
+                            dtb = db[to]
+                            if dtb != INF and nd + dtb < mu:
+                                mu = nd + dtb
+                    else:
+                        key = pop(hb)
+                        d = key >> 15
+                        v = key & MASK
+                        if d != db[v]:
+                            continue
+                        dvf = df[v]
+                        if dvf != INF and d + dvf < mu:
+                            mu = d + dvf
+                        for e in radj[v]:
+                            nd = d + (e >> 15)
+                            to = e & MASK
+                            dto = db[to]
+                            if nd < dto:
+                                if dto == INF:
+                                    tb.append(to)
+                                db[to] = nd
+                                push(hb, (nd << 15) | to)
+                            dtf = df[to]
+                            if dtf != INF and nd + dtf < mu:
+                                mu = nd + dtf
+                pair_ans[t] = mu if mu != INF else -1
+                for v in tf:
+                    df[v] = INF
+                for v in tb:
+                    db[v] = INF
+            for t, i in lst:
+                ans[i] = pair_ans[t]
+            for t in dts:
+                tflag[t] = 0
+            continue
         remaining = len(dts)
         stamp[s] = cur
         dist[s] = 0
