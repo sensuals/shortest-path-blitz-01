@@ -3,95 +3,183 @@ import sys
 from heapq import heappush, heappop
 
 
-def find_input():
-    env_in = os.environ.get("SPB_INPUT")
-    env_out = os.environ.get("SPB_OUTPUT")
-    if env_in and env_out:
-        return env_in, env_out
-    if len(sys.argv) >= 3:
-        return sys.argv[1], sys.argv[2]
-    in_dir = "/input"
-    if os.path.isdir(in_dir):
-        names = [n for n in os.listdir(in_dir) if n.endswith(".in")]
-        if names:
-            names.sort()
-            stem = names[0][:-3]
-            return os.path.join(in_dir, names[0]), "/output/" + stem + ".out"
-    return None, None
-
-
-def solve(data):
-    nums = list(map(int, data.split()))
-    if not nums:
-        return b""
-    n, m, q = nums[0], nums[1], nums[2]
-    adj = [[] for _ in range(n)]
-    i = 3
-    for _ in range(m):
-        u = nums[i]
-        v = nums[i + 1]
-        w = nums[i + 2]
-        i += 3
-        if u != v:
-            adj[u].append((v, w))
-    answers = [-1] * q
-    by_source = {}
-    for qi in range(q):
-        s = nums[i]
-        t = nums[i + 1]
-        i += 2
-        if s == t:
-            answers[qi] = 0
-        else:
-            by_source.setdefault(s, []).append((t, qi))
+def solve_ints(a):
+    n = a[0]
+    m = a[1]
+    q = a[2]
+    ans = [0] * q
+    p = 3 + 3 * m
     if m == 0:
-        return ("\n".join(map(str, answers)) + "\n").encode()
-    INF = 1 << 62
-    dist = [INF] * n
-    for s, items in by_source.items():
-        targets = set()
-        for t, _qi in items:
-            targets.add(t)
-        remaining = len(targets)
-        touched = [s]
-        dist[s] = 0
-        heap = [(0, s)]
-        while heap and remaining:
-            d, u = heappop(heap)
-            if d != dist[u]:
-                continue
-            if u in targets:
-                targets.discard(u)
-                remaining -= 1
-                if not remaining:
+        qs = a[p::2]
+        qt = a[p + 1::2]
+        for i in range(q):
+            ans[i] = 0 if qs[i] == qt[i] else -1
+        return ans
+
+    adj = [[] for _ in range(n)]
+    us = a[3:3 + 3 * m:3]
+    vs = a[4:3 + 3 * m:3]
+    ws = a[5:3 + 3 * m:3]
+    maxw = max(ws)
+    for u, v, w in zip(us, vs, ws):
+        if u != v:
+            adj[u].append((w << 15) | v)
+
+    groups = {}
+    get = groups.get
+    qs = a[p::2]
+    qt = a[p + 1::2]
+    for i in range(q):
+        s = qs[i]
+        t = qt[i]
+        if s == t:
+            ans[i] = 0
+        else:
+            g = get(s)
+            if g is None:
+                groups[s] = [(t, i)]
+            else:
+                g.append((t, i))
+
+    dist = [0] * n
+    stamp = [0] * n
+    tflag = bytearray(n)
+    cur = 0
+    push = heappush
+    pop = heappop
+    MASK = 32767
+
+    if maxw <= 64:
+        size = maxw + 1
+        for s, lst in groups.items():
+            cur += 1
+            dts = []
+            for t, _i in lst:
+                if not tflag[t]:
+                    tflag[t] = 1
+                    dts.append(t)
+            remaining = len(dts)
+            buckets = [[] for _ in range(size)]
+            stamp[s] = cur
+            dist[s] = 0
+            buckets[0].append(s)
+            nonempty = 1
+            d = 0
+            bi = 0
+            while nonempty:
+                b = buckets[bi]
+                while b:
+                    v = b.pop()
+                    nonempty -= 1
+                    if dist[v] != d:
+                        continue
+                    if tflag[v]:
+                        tflag[v] = 0
+                        remaining -= 1
+                        if remaining == 0:
+                            break
+                    for e in adj[v]:
+                        w = e >> 15
+                        nd = d + w
+                        to = e & MASK
+                        if stamp[to] != cur:
+                            stamp[to] = cur
+                            dist[to] = nd
+                            j = bi + w
+                            if j >= size:
+                                j -= size
+                            buckets[j].append(to)
+                            nonempty += 1
+                        elif nd < dist[to]:
+                            dist[to] = nd
+                            j = bi + w
+                            if j >= size:
+                                j -= size
+                            buckets[j].append(to)
+                            nonempty += 1
+                if remaining == 0:
                     break
-            for v, w in adj[u]:
-                nd = d + w
-                if nd < dist[v]:
-                    if dist[v] == INF:
-                        touched.append(v)
-                    dist[v] = nd
-                    heappush(heap, (nd, v))
-        for t, qi in items:
-            dv = dist[t]
-            answers[qi] = dv if dv != INF else -1
-        for v in touched:
-            dist[v] = INF
-    return ("\n".join(map(str, answers)) + "\n").encode()
+                d += 1
+                bi += 1
+                if bi == size:
+                    bi = 0
+            for t in dts:
+                tflag[t] = 0
+            for t, i in lst:
+                ans[i] = dist[t] if stamp[t] == cur else -1
+        return ans
+
+    for s, lst in groups.items():
+        cur += 1
+        dts = []
+        for t, _i in lst:
+            if not tflag[t]:
+                tflag[t] = 1
+                dts.append(t)
+        remaining = len(dts)
+        stamp[s] = cur
+        dist[s] = 0
+        heap = [s]
+        while heap:
+            key = pop(heap)
+            d = key >> 15
+            v = key & MASK
+            if d != dist[v]:
+                continue
+            if tflag[v]:
+                tflag[v] = 0
+                remaining -= 1
+                if remaining == 0:
+                    break
+            for e in adj[v]:
+                nd = d + (e >> 15)
+                to = e & MASK
+                if stamp[to] != cur:
+                    stamp[to] = cur
+                    dist[to] = nd
+                    push(heap, (nd << 15) | to)
+                elif nd < dist[to]:
+                    dist[to] = nd
+                    push(heap, (nd << 15) | to)
+        for t in dts:
+            tflag[t] = 0
+        for t, i in lst:
+            ans[i] = dist[t] if stamp[t] == cur else -1
+    return ans
 
 
-def main():
-    in_path, out_path = find_input()
-    if in_path is None:
-        return
+def run_file(in_path, out_path):
     with open(in_path, "rb") as f:
         data = f.read()
-    out = solve(data)
+    a = list(map(int, data.split()))
+    ans = solve_ints(a)
     out_dir = os.path.dirname(out_path)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    with open(out_path, "wb") as f:
-        f.write(out)
+    with open(out_path, "w") as f:
+        f.write("\n".join(map(str, ans)))
+        f.write("\n")
+
+
+def main():
+    env_in = os.environ.get("SPB_INPUT")
+    env_out = os.environ.get("SPB_OUTPUT")
+    if env_in and env_out:
+        run_file(env_in, env_out)
+        return
+    argv = sys.argv
+    if len(argv) >= 3:
+        in_dir = argv[1]
+        out_dir = argv[2]
+    else:
+        in_dir = os.environ.get("SPB_INPUT_DIR", "/input")
+        out_dir = os.environ.get("SPB_OUTPUT_DIR", "/output")
+    if not os.path.isdir(in_dir):
+        return
+    for name in sorted(os.listdir(in_dir)):
+        if name.endswith(".in"):
+            run_file(os.path.join(in_dir, name),
+                     os.path.join(out_dir, name[:-3] + ".out"))
 
 
 if __name__ == "__main__":
