@@ -1,6 +1,10 @@
 import os
 import sys
-from heapq import heappush, heappop
+import gc
+
+_TRANS = bytes.maketrans(b" \n", b",,")
+MASK = 32767
+INF = 1 << 62
 
 
 def solve_ints(a):
@@ -9,29 +13,23 @@ def solve_ints(a):
     q = a[2]
     ans = [0] * q
     p = 3 + 3 * m
+    qs = a[p::2]
+    qt = a[p + 1::2]
     if m == 0:
-        qs = a[p::2]
-        qt = a[p + 1::2]
         for i in range(q):
             ans[i] = 0 if qs[i] == qt[i] else -1
         return ans
 
-    adj = [[] for _ in range(n)]
+    from _heapq import heappush as push, heappop as pop
+
     us = a[3:3 + 3 * m:3]
     vs = a[4:3 + 3 * m:3]
     ws = a[5:3 + 3 * m:3]
-    maxw = max(ws)
-    for u, v, w in zip(us, vs, ws):
-        if u != v:
-            adj[u].append((w << 15) | v)
+    maxw0 = max(ws)
 
     groups = {}
     get = groups.get
-    qs = a[p::2]
-    qt = a[p + 1::2]
-    for i in range(q):
-        s = qs[i]
-        t = qt[i]
+    for i, (s, t) in enumerate(zip(qs, qt)):
         if s == t:
             ans[i] = 0
         else:
@@ -40,33 +38,135 @@ def solve_ints(a):
                 groups[s] = [(t, i)]
             else:
                 g.append((t, i))
+    if not groups:
+        return ans
 
+    tflag = bytearray(n)
+    reps_by = {}
+    maxtg = 0
+    for s, lst in groups.items():
+        reps = []
+        for t, _i in lst:
+            if not tflag[t]:
+                tflag[t] = 1
+                reps.append(t)
+        for t in reps:
+            tflag[t] = 0
+        reps_by[s] = reps
+        if len(reps) > maxtg:
+            maxtg = len(reps)
+    bidir_gate = len(groups) <= 8 and n >= 2000 and maxtg <= 6
+
+    do_absorb = False
+    rep = None
+    off = None
+    adj = [[] for _ in range(n)]
+    if not bidir_gate and len(groups) <= 32 and maxw0 > 512:
+        indeg = [0] * n
+        pred = [-1] * n
+        pw = [0] * n
+        for u, v, w in zip(us, vs, ws):
+            if u != v:
+                indeg[v] += 1
+                pred[v] = u
+                pw[v] = w
+        srcflag = bytearray(n)
+        for s in groups:
+            srcflag[s] = 1
+        absorb = bytearray(n)
+        absorb_list = []
+        state = bytearray(n)
+        for i in range(n):
+            if indeg[i] == 1 and not srcflag[i]:
+                absorb[i] = 1
+                absorb_list.append(i)
+            else:
+                state[i] = 2
+        if len(absorb_list) * 4 >= n:
+            do_absorb = True
+            rep = list(range(n))
+            off = [0] * n
+            for i in absorb_list:
+                if state[i] == 2:
+                    continue
+                x = pred[i]
+                if state[x] == 2:
+                    rep[i] = rep[x]
+                    off[i] = off[x] + pw[i]
+                    state[i] = 2
+                    continue
+                path = [i]
+                state[i] = 1
+                while state[x] == 0:
+                    state[x] = 1
+                    path.append(x)
+                    x = pred[x]
+                if state[x] == 1:
+                    idx = path.index(x)
+                    for c in path[idx:]:
+                        absorb[c] = 0
+                        state[c] = 2
+                    path = path[:idx]
+                    if path:
+                        acc = 0
+                        for c in reversed(path):
+                            acc += pw[c]
+                            rep[c] = x
+                            off[c] = acc
+                            state[c] = 2
+                    continue
+                r = rep[x]
+                acc = off[x]
+                for c in reversed(path):
+                    acc += pw[c]
+                    rep[c] = r
+                    off[c] = acc
+                    state[c] = 2
+            for u, v, w in zip(us, vs, ws):
+                if not absorb[v]:
+                    adj[rep[u]].append(((w + off[u]) << 15) | v)
+            for i in range(n):
+                av = adj[i]
+                if len(av) > 128:
+                    d = {}
+                    for e in av:
+                        to = e & MASK
+                        w = e >> 15
+                        old = d.get(to)
+                        if old is None or w < old:
+                            d[to] = w
+                    adj[i] = [(w << 15) | to for to, w in d.items()]
+            maxw = maxw0
+    if not do_absorb:
+        for u, v, w in zip(us, vs, ws):
+            if u != v:
+                adj[u].append((w << 15) | v)
+        maxw = maxw0
+
+    fresh = len(groups) * n <= 300000
     dist = [0] * n
     stamp = [0] * n
-    tflag = bytearray(n)
     cur = 0
-    push = heappush
-    pop = heappop
-    MASK = 32767
 
-    if maxw <= 64:
+    if maxw <= 512:
         size = maxw + 1
         for s, lst in groups.items():
+            reps = reps_by[s]
+            for r in reps:
+                tflag[r] = 1
+            remaining = len(reps)
             cur += 1
-            dts = []
-            for t, _i in lst:
-                if not tflag[t]:
-                    tflag[t] = 1
-                    dts.append(t)
-            remaining = len(dts)
-            buckets = [[] for _ in range(size)]
             stamp[s] = cur
             dist[s] = 0
+            if tflag[s]:
+                tflag[s] = 0
+                remaining -= 1
+            buckets = [[] for _ in range(size)]
             buckets[0].append(s)
             nonempty = 1
             d = 0
             bi = 0
-            while nonempty:
+            while nonempty and remaining:
                 b = buckets[bi]
                 while b:
                     v = b.pop()
@@ -103,32 +203,44 @@ def solve_ints(a):
                 bi += 1
                 if bi == size:
                     bi = 0
-            for t in dts:
-                tflag[t] = 0
+                if not buckets[bi] and nonempty:
+                    steps = 1
+                    j = bi + 1
+                    if j == size:
+                        j = 0
+                    while not buckets[j]:
+                        steps += 1
+                        j += 1
+                        if j == size:
+                            j = 0
+                    d += steps
+                    bi = j
             for t, i in lst:
                 ans[i] = dist[t] if stamp[t] == cur else -1
+            for r in reps:
+                tflag[r] = 0
         return ans
 
-    INF = 1 << 62
+    has_out = None
+    if fresh:
+        has_out = bytearray(map(bool, adj))
+
     radj = None
     df = [INF] * n
     db = [INF] * n
-    few_sources = len(groups) <= 8
     for s, lst in groups.items():
-        cur += 1
-        dts = []
-        for t, _i in lst:
-            if not tflag[t]:
-                tflag[t] = 1
-                dts.append(t)
-        if few_sources and n >= 2000 and len(dts) <= 6:
+        reps = reps_by[s]
+        if bidir_gate:
             if radj is None:
                 radj = [[] for _ in range(n)]
                 for u, v, w in zip(us, vs, ws):
                     if u != v:
                         radj[v].append((w << 15) | u)
             pair_ans = {}
-            for t in dts:
+            for t in reps:
+                if t == s:
+                    pair_ans[t] = 0
+                    continue
                 tf = [s]
                 tb = [t]
                 df[s] = 0
@@ -183,67 +295,132 @@ def solve_ints(a):
                             dtf = df[to]
                             if dtf != INF and nd + dtf < mu:
                                 mu = nd + dtf
-                pair_ans[t] = mu if mu != INF else -1
+                pair_ans[t] = mu
                 for v in tf:
                     df[v] = INF
                 for v in tb:
                     db[v] = INF
             for t, i in lst:
-                ans[i] = pair_ans[t]
-            for t in dts:
-                tflag[t] = 0
+                mu = pair_ans[t]
+                ans[i] = mu if mu != INF else -1
             continue
-        remaining = len(dts)
-        stamp[s] = cur
-        dist[s] = 0
-        heap = [s]
-        while heap:
-            key = pop(heap)
-            d = key >> 15
-            v = key & MASK
-            if d != dist[v]:
-                continue
-            if tflag[v]:
-                tflag[v] = 0
+
+        if do_absorb:
+            areps = []
+            tinfo = []
+            for t, i in lst:
+                r = rep[t]
+                tinfo.append((r, off[t], i))
+                if not tflag[r]:
+                    tflag[r] = 1
+                    areps.append(r)
+        else:
+            areps = reps
+            tinfo = None
+            for r in areps:
+                tflag[r] = 1
+        remaining = len(areps)
+
+        if fresh:
+            pf = bytearray(has_out)
+            for r in areps:
+                pf[r] = 1
+            D = [INF] * n
+            D[s] = 0
+            if tflag[s]:
+                tflag[s] = 0
                 remaining -= 1
-                if remaining == 0:
-                    break
-            for e in adj[v]:
-                nd = d + (e >> 15)
-                to = e & MASK
-                if stamp[to] != cur:
-                    stamp[to] = cur
-                    dist[to] = nd
-                    push(heap, (nd << 15) | to)
-                elif nd < dist[to]:
-                    dist[to] = nd
-                    push(heap, (nd << 15) | to)
-        for t in dts:
-            tflag[t] = 0
-        for t, i in lst:
-            ans[i] = dist[t] if stamp[t] == cur else -1
+            heap = [s]
+            while heap and remaining:
+                key = pop(heap)
+                d = key >> 15
+                v = key & MASK
+                if d != D[v]:
+                    continue
+                if tflag[v]:
+                    tflag[v] = 0
+                    remaining -= 1
+                    if remaining == 0:
+                        break
+                for e in adj[v]:
+                    to = e & MASK
+                    nd = d + (e >> 15)
+                    if nd < D[to]:
+                        D[to] = nd
+                        if pf[to]:
+                            push(heap, (nd << 15) | to)
+            if do_absorb:
+                for r, o, i in tinfo:
+                    dt = D[r]
+                    ans[i] = dt + o if dt != INF else -1
+            else:
+                for t, i in lst:
+                    dt = D[t]
+                    ans[i] = dt if dt != INF else -1
+        else:
+            cur += 1
+            stamp[s] = cur
+            dist[s] = 0
+            if tflag[s]:
+                tflag[s] = 0
+                remaining -= 1
+            heap = [s]
+            while heap and remaining:
+                key = pop(heap)
+                d = key >> 15
+                v = key & MASK
+                if d != dist[v]:
+                    continue
+                if tflag[v]:
+                    tflag[v] = 0
+                    remaining -= 1
+                    if remaining == 0:
+                        break
+                for e in adj[v]:
+                    nd = d + (e >> 15)
+                    to = e & MASK
+                    if stamp[to] != cur:
+                        stamp[to] = cur
+                        dist[to] = nd
+                        push(heap, (nd << 15) | to)
+                    elif nd < dist[to]:
+                        dist[to] = nd
+                        push(heap, (nd << 15) | to)
+            if do_absorb:
+                for r, o, i in tinfo:
+                    ans[i] = dist[r] + o if stamp[r] == cur else -1
+            else:
+                for t, i in lst:
+                    ans[i] = dist[t] if stamp[t] == cur else -1
+        for r in areps:
+            tflag[r] = 0
     return ans
 
 
 def run_file(in_path, out_path):
     with open(in_path, "rb") as f:
         data = f.read()
-    a = list(map(int, data.split()))
+    if len(data) < 8192:
+        a = list(map(int, data.split()))
+    else:
+        from json import loads as _jloads
+        a = _jloads(b"[" + data.translate(_TRANS)[:-1] + b"]")
     ans = solve_ints(a)
     out_dir = os.path.dirname(out_path)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    with open(out_path, "w") as f:
-        f.write("\n".join(map(str, ans)))
-        f.write("\n")
+    fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    os.write(fd, ("\n".join(map(str, ans)) + "\n").encode())
+    os.close(fd)
 
 
 def main():
+    gc.disable()
     env_in = os.environ.get("SPB_INPUT")
     env_out = os.environ.get("SPB_OUTPUT")
     if env_in and env_out:
         run_file(env_in, env_out)
-        return
+        os._exit(0)
     argv = sys.argv
     if len(argv) >= 3:
         in_dir = argv[1]
@@ -252,11 +429,12 @@ def main():
         in_dir = os.environ.get("SPB_INPUT_DIR", "/input")
         out_dir = os.environ.get("SPB_OUTPUT_DIR", "/output")
     if not os.path.isdir(in_dir):
-        return
+        os._exit(0)
     for name in sorted(os.listdir(in_dir)):
         if name.endswith(".in"):
             run_file(os.path.join(in_dir, name),
                      os.path.join(out_dir, name[:-3] + ".out"))
+    os._exit(0)
 
 
 if __name__ == "__main__":
